@@ -1,0 +1,180 @@
+---
+title: "Appendix A – AI Workflow"
+subtitle: "Part B — DrPH Survival Analysis Group Assignment"
+number-sections: false
+toc: false
+format:
+  html:
+    mermaid:
+      theme: neutral
+  pdf:
+    mermaid:
+      theme: neutral
+    echo: false
+    toc: false
+---
+
+```{r}
+#| label: setup
+#| include: false
+here::i_am("reports/appendix_a_ai_workflow.qmd")
+source(here::here("R", "00_setup.R"))
+source(here::here("R", "utils_wordcount.R"))
+r <- readRDS(here::here("output", "results", "results.rds"))
+pk <- r$meta$packages
+gemini_file <- here::here("reports", "gemini_prompt_refinement.md")
+has_gemini  <- file.exists(gemini_file)
+
+# Print a markdown file with its headings demoted by `shift` levels
+include_md <- function(path, shift = 2) {
+  x <- readLines(path, warn = FALSE, encoding = "UTF-8")
+  if (length(x) && grepl("^# ", x[1])) x <- x[-1]   # drop the file's own title
+  x <- ifelse(grepl("^#+ ", x), paste0(strrep("#", shift), x), x)
+  cat(x, sep = "\n")
+}
+```
+
+<!-- wordcount:start -->
+
+## 1. Project environment
+
+**AI tools.** The main assistant was **Claude Code** (Anthropic), running the Claude Opus 5.5 model in the Code tab of
+the Claude desktop app on macOS. It worked as an agent: it read project files, wrote R and Quarto code, ran it locally
+in a shell, inspected the outputs (including rendered figures and PDF pages) and kept the documentation up to date.
+**Google Gemini** (web interface, December 2026, Hydrogen model) was the prompt-refinement and planning assistant:
+the group's prompts were refined with it before being given to Claude Code, so that each request was precise and
+complete and errors during implementation were prevented. The refinement process is summarised in Sub-appendix A2.
+
+**Software.** R `r sub("R version ([0-9.]+).*", "\\1", r$meta$r_version)` and Quarto 1.11.9 (bundled with Positron),
+with TinyTeX for PDF output. Key packages were `survival` (`r pk[["survival"]]`), `survminer`
+(`r pk[["survminer"]]`), `gtsummary` (`r pk[["gtsummary"]]`), `broom` (`r pk[["broom"]]`), `tidyverse`
+(`r pk[["tidyverse"]]`) and `timeROC` (`r pk[["timeROC"]]`).
+
+**Folder organisation.** Inputs, code, report sources and outputs are kept apart, so every output can be deleted and
+rebuilt from the raw file with two commands:
+
+```text
+data/      colon_synthetic.csv, data_dictionary.md      (read-only)
+R/         00_setup … 05_sensitivity, analysis.R, utils_wordcount.R
+reports/   three .qmd reports, _quarto.yml, references, prompts_log.md
+output/    rendered reports, figures/, results/results.rds
+AGENT.md, CLAUDE.md, IMPLEMENTATION.md, README.md
+```
+
+## 2. Context
+
+**Background given to the AI.** Four files framed every session. `data_dictionary.md` defined each variable, its
+coding and intended use. `AGENT.md` set the operating rules: the outcome, time-origin and censoring definitions,
+data governance, coding conventions, and the instruction to ask rather than assume. `CLAUDE.md`, which Claude Code
+loads automatically, points to `AGENT.md`. `IMPLEMENTATION.md` held the analysis plan, open questions, a dated
+decision log and a checkpoint at the end of each phase, so context survived between sessions and the group could see
+every choice.
+
+**Data confidentiality.** Only the synthetic `colon_synthetic.csv` was used, and `data/` was treated as read-only. No
+real patient data, credentials or personal information were placed in prompts or files. The rule was applied
+strictly: when the agent wanted to quote a mortality figure for the real trial records, it removed the claim rather
+than load the real `survival::colon` data to check it. All computation ran locally. Network access was limited to
+installing CRAN packages and TinyTeX and downloading the APA citation style, each approved by the group first.
+
+## 3. Prompts
+
+**Strategy.** Prompts were drafted by the group and refined with Gemini before being sent to Claude Code, which
+reduced ambiguity and rework during implementation. Requests were then structured in five ways. First, a single detailed specification followed the
+RREAAAPP framework (Reason, Read, Explore, Assume, Apply, Assess, Present, Publish), with explicit definitions,
+model formulas and deliverables.
+Second, the first prompt was plan-first: the agent had to write the plan and ask questions before running anything.
+Third, execution was staged with short "Start Phase *n*" prompts, each ending in a review checkpoint. Fourth,
+ambiguities were settled through multiple-choice questions, which kept decisions with the group and created a
+record. Fifth, when results contradicted expectations, the agent reported the evidence and asked instead of changing
+the analysis.
+
+@tbl-prompts shows five key prompts; full text is in Sub-appendix A1.
+
+| # | Prompt (excerpt) | Purpose and effect |
+|:--|:------------------------------|:---------------------------|
+| P1 | "please follow this workflow … create AGENT.md, IMPLEMENTATION.md, and README.md first … do not execute the R/Quarto analysis yet. Ask me questions until you understand the task." | Full specification; plan-first. The agent drafted the plan and flagged that Model 3 is not nested in Model 1. |
+| P2 | Multiple-choice answers: "Add nested Model 3a", "HTML + PDF", "Exclude headers; refs after", "APA 7th" | Settled model comparison, formats, word-count rule and citation style. |
+| P3 | "Start Phase 1" | Staged execution; data checks revealed no `node4`/`nodes` discrepancies, so a planned analysis was dropped. |
+| P6 | "Model 3 final, pre-specified" and "Report, no change" | Correction: the synthetic data showed no clear PH violation. The group kept the pre-specified model and asked for honest reporting. |
+| P9 | "Yes, download it" (APA style file) | An explicit approval step before any download. |
+
+: Key prompts and how they shaped the analysis {#tbl-prompts}
+
+**Iteration and correction.** Short follow-up prompts were enough because the plan and rules lived in files. The
+agent also corrected its own work after inspecting outputs: Schoenfeld plots that merged factor levels, a residual
+plot that hid most points, and characters garbled by the R locale in the PDF were all fixed before the group saw them.
+
+## 4. Workflow architecture
+
+@fig-workflow shows how files, the agent and the group connect, from the raw synthetic data to the final outputs. One
+pipeline (`R/analysis.R`) computes every result once and saves it to `results.rds`; the three reports only read that
+file, so their numbers always agree. Word counts are computed from the report sources during rendering.
+
+```{mermaid}
+%%| label: fig-workflow
+%%| fig-cap: "Workflow from raw synthetic data to final outputs, showing the inputs to the AI agent, its role at each stage and the group checkpoints"
+%%| fig-width: 6.5
+%%{init: {"flowchart": {"nodeSpacing": 20, "rankSpacing": 35, "padding": 6, "diagramPadding": 60, "useMaxWidth": true}, "themeVariables": {"fontSize": "13px"}}}%%
+flowchart TB
+  subgraph C["1. Inputs to the agent"]
+    direction LR
+    GEM{{"Gemini (Hydrogen)<br/>refines prompts, plans"}} ~~~ DD["data_dictionary.md"] ~~~ AG["AGENT.md +<br/>CLAUDE.md"] ~~~ IM["IMPLEMENTATION.md<br/>plan + decision log"]
+  end
+  AI{{"Claude Code agent<br/>writes, runs and inspects code"}}
+  RAW[("colon_synthetic.csv<br/>read-only")]
+  subgraph P["2. R pipeline: analysis.R"]
+    direction LR
+    P1["01 prepare"] --> P2["02 explore"] --> P3["03 models"] --> P4["04 diagnostics"] --> P5["05 sensitivity"]
+  end
+  RES[("results.rds + figures")]
+  subgraph Q["3. Quarto reports"]
+    direction LR
+    R1["full_report"] ~~~ R2["Part A report<br/>1,000 words"] ~~~ R3["appendix_a<br/>800 words"]
+  end
+  OUT[["output/: HTML + PDF"]]
+  GRP(["Group checkpoint after each phase"])
+  C -- "refined prompts + context" --> AI
+  AI -. "writes and runs" .-> P
+  RAW --> P --> RES --> Q
+  AI -. "writes and renders" .-> Q
+  Q --> OUT --> GRP
+```
+
+<!-- wordcount:end -->
+
+```{r}
+#| label: word-count
+#| include: false
+wc <- count_main_words(here::here("reports", "appendix_a_ai_workflow.qmd"), envir = environment())
+```
+
+*Main-text word count: **`r format(wc, big.mark = ",")` words** (limit 800). Computed automatically from the source;
+excludes headers, the prompt table, the folder listing, the workflow diagram and its caption, code, and the
+sub-appendices.*
+
+{{< pagebreak >}}
+
+## Sub-appendix A1. Full prompts and responses (Claude Code)
+
+Prompts are verbatim, except that group members' names and matric numbers are replaced with bracketed placeholders
+(they appear on the title page); AI responses are summarised. This sub-appendix is excluded from the word count.
+
+```{r}
+#| label: prompts-log
+#| results: asis
+#| echo: false
+include_md(here::here("reports", "prompts_log.md"), shift = 2)
+```
+
+## Sub-appendix A2. Gemini prompt-refinement summary
+
+```{r}
+#| label: gemini-log
+#| results: asis
+#| echo: false
+if (has_gemini) {
+  include_md(gemini_file, shift = 2)
+} else {
+  cat("*Summary file `reports/gemini_prompt_refinement.md` not found.*\n")
+}
+```

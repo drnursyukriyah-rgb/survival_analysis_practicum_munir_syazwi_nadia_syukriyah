@@ -1,0 +1,197 @@
+---
+title: "Assignment Analytic Report (Part A)"
+subtitle: "Adjuvant Treatment and Overall Survival after Resected Stage III Colon Cancer — DrPH Survival Analysis Group Assignment"
+number-sections: false
+toc: false
+format:
+  html: default
+  pdf:
+    echo: false
+    toc: false
+---
+
+```{r}
+#| label: setup
+#| include: false
+here::i_am("reports/part_a_assignment_analytic_report.qmd")
+source(here::here("R", "00_setup.R"))
+source(here::here("R", "utils_wordcount.R"))
+
+# All numbers come from the single analysis pipeline (Rscript R/analysis.R).
+r <- readRDS(here::here("output", "results", "results.rds"))
+data_checks <- r$data_checks; explore <- r$explore; models <- r$models; dx <- r$dx; sens <- r$sens
+
+fig  <- function(name) file.path("..", "output", "figures", paste0(name, ".png"))
+tbl  <- function(x) if (knitr::is_latex_output()) gtsummary::as_kable(x) else gtsummary::as_gt(x)
+kb   <- function(df, ...) knitr::kable(df, ...)
+mt   <- explore$median_tbl
+sp   <- explore$surv_prob
+t3   <- models$tidy$m3
+med  <- function(g) mt$median[mt$group == g]
+medt <- function(g, col = "median_surv_txt") mt[[col]][mt$group == g]
+s5   <- function(g) sp$surv[sp$group == g & sp$year == 5]
+hr   <- function(term) t3$hr_txt[t3$term == term]
+est  <- function(term) t3$estimate[t3$term == term]
+lr   <- explore$logrank[explore$logrank$variable == "rx", ]
+zp   <- function(tab, term) fmt_p(tab$p[tab$term == term])
+n_cc <- nrow(r$data$colon_cc)
+n_miss_differ <- data_checks$missing$n_missing[data_checks$missing$variable == "differ"]
+lev5 <- sens$rx_summary$hr[sens$rx_summary$arm == "Lev+5FU"]
+```
+
+<!-- wordcount:start -->
+
+# 1. Objectives
+
+**Public health question.** Among patients with resected Stage III colon cancer, does adjuvant levamisole, alone or
+combined with fluorouracil, reduce all-cause mortality compared with observation, after accounting for clinical and
+pathological prognostic factors?
+
+**General objective.** To estimate the effect of adjuvant treatment on overall survival.
+
+**Specific objectives.** (1) To describe follow-up and survival by treatment arm; (2) to compare survival curves
+between arms and key prognostic groups; (3) to estimate adjusted hazard ratios (aHR) for treatment; (4) to test
+whether the treatment effect differs across patient subgroups; and (5) to check the proportional hazards (PH)
+assumption and correct any violation.
+
+**Definitions.** The *outcome (event)* is all-cause death (`status == 1`, `etype == 2`). The *time origin* ($t = 0$)
+is the date of trial registration following surgical resection, with time measured in years. *Censoring* is
+administrative right-censoring (`status == 0`) at the date of last follow-up for patients alive at study close.
+
+# 2. Analysis
+
+**Data and preparation.** We analysed `colon_synthetic.csv`, a synthetic copy of the
+`r data_checks$n_raw` death records of the `survival::colon` adjuvant chemotherapy trial [@moertel1990; @R-survival];
+no real patient data were used. Follow-up was converted to years, age was centred at 60 years and scaled per 10 years,
+extent levels 1 and 2 were merged as the reference, and categorical variables were labelled, with observation (Obs) as
+the treatment reference. We checked for missing, impossible and outlying values and for disagreement between `node4`
+and `nodes` (none found). The `r n_miss_differ` patients missing tumour differentiation were excluded from
+multivariable models (complete-case analysis, n = `r n_cc`).
+
+**Kaplan–Meier and log-rank.** Survival was estimated by the Kaplan–Meier method [@kaplan1958] and compared with
+log-rank tests by treatment arm, nodal status, obstruction and differentiation. Median follow-up used the reverse
+Kaplan–Meier method [@schemper1996].
+
+**Cox model building.** Univariable Cox models [@cox1972] screened each covariate. Model 1 entered treatment, age,
+sex, obstruction, adherence, more than four positive nodes (`node4`), differentiation, extent and surgery-to-registration
+interval together. Linearity of age was checked with martingale residuals and a spline likelihood-ratio test (LRT).
+Model 2 added interactions between treatment and nodal status, age, obstruction and extent, each tested by LRT.
+
+**PH checks and remedies.** PH was assessed with scaled Schoenfeld residual tests and plots [@grambsch1994] and
+log–minus–log curves. As pre-specified from the original trial data, the final Model 3 was stratified by
+differentiation and split follow-up at 2 years, giving separate early (0–2 years) and late (after 2 years) hazard
+ratios for nodal status and obstruction.
+
+**Diagnostics.** We examined influence (dfbetas) and deviance residuals, Harrell's C-index, time-dependent area under
+the curve (AUC) [@blanche2013] and calibration, and repeated the analysis using the continuous node count and
+alternative handling of missing differentiation.
+
+# 3. Results
+
+Of `r data_checks$n_raw` patients, `r data_checks$n_events`
+(`r fmt_pct(data_checks$n_events / data_checks$n_raw)`) died; the arms were balanced at baseline (@tbl-desc). Median
+follow-up was `r medt("Overall", "median_fu_txt")` years. Median survival was `r medt("Obs")` years with observation,
+`r medt("Lev")` with levamisole and `r medt("Lev+5FU")` with levamisole plus fluorouracil (@tbl-median). The
+Lev+5FU curve separated early and stayed higher (@fig-km; log-rank $\chi^2$ = `r sprintf("%.1f", lr$chisq)`,
+df = `r lr$df`, p = `r fmt_p(lr$p)`).
+
+```{r}
+#| label: tbl-desc
+#| tbl-cap: "Patient characteristics overall and by treatment arm"
+tbl(explore$tbl_by_rx)
+```
+
+```{r}
+#| label: fig-km
+#| fig-cap: "Kaplan–Meier overall survival by treatment arm with 95% CI, log-rank test and number at risk"
+knitr::include_graphics(fig("km_rx"))
+```
+
+```{r}
+#| label: tbl-median
+#| tbl-cap: "Median overall survival, median follow-up (reverse Kaplan–Meier) and 5-year survival, years (95% CI)"
+mt |>
+  left_join(explore$surv_prob |> filter(year == 5) |> select(group, s5 = txt), by = "group") |>
+  transmute(Group = group, Patients = n, `Deaths (%)` = deaths_pct,
+            `Median survival` = median_surv_txt, `Median follow-up` = median_fu_txt,
+            `5-year survival` = s5) |>
+  kb()
+```
+
+In Model 3 (@tbl-cox), levamisole plus fluorouracil reduced mortality (aHR `r hr("rxLev+5FU")`), whereas levamisole
+alone did not (aHR `r hr("rxLev")`). More than four positive nodes (aHR `r sprintf("%.2f", est("node4_early"))`
+early, `r sprintf("%.2f", est("node4_late"))` late), serosal or contiguous spread, older age and a long
+surgery-to-registration interval increased mortality. No treatment interaction was significant (all
+p $\geq$ `r fmt_p(min(models$interaction_tests$p))`).
+
+```{r}
+#| label: tbl-cox
+#| tbl-cap: "Final Cox model (Model 3): adjusted hazard ratios, stratified by differentiation, with 2-year time split for nodal status and obstruction (n = 878, 574 deaths)"
+tbl(models$m3_tbl)
+```
+
+The global Schoenfeld test was non-significant before (p = `r zp(models$zph_m1_tbl, "GLOBAL")`) and after
+(p = `r zp(models$zph_m3_tbl, "GLOBAL")`) the remedy (@tbl-ph). Nodal status, obstruction and differentiation showed no
+clear violation in these synthetic data, and early and late effects did not differ; age was borderline
+(p = `r zp(models$zph_m1_tbl, "age10")`). Age was adequately linear (spline p = `r dx$age_linearity_test$p_txt`), no
+patient was unduly influential, discrimination was moderate (C-index
+`r sprintf("%.2f", models$comparison$c_index[1])`; 5-year AUC
+`r sprintf("%.2f", dx$auc$auc[dx$auc$model == "Model 3" & dx$auc$year == 5])`), and the Lev+5FU aHR stayed between
+`r sprintf("%.2f", min(lev5))` and `r sprintf("%.2f", max(lev5))` in all sensitivity analyses.
+
+```{r}
+#| label: tbl-ph
+#| tbl-cap: "Proportional hazards tests (scaled Schoenfeld residuals): Model 1 before and Model 3 after stratification and time-splitting"
+dx$zph_compare |>
+  transmute(Term = term, `Model 1 p` = if_else(is.na(p_m1), "—", fmt_p(p_m1)),
+            `Model 3 p` = if_else(is.na(p_m3), "—", fmt_p(p_m3)), Note = note) |>
+  kb()
+```
+
+# 4. Interpretation
+
+**Median survival and Kaplan–Meier curves.** Half of the patients given levamisole plus fluorouracil were still alive
+about `r sprintf("%.1f", med("Lev+5FU"))` years after registration, compared with about
+`r sprintf("%.1f", med("Obs"))` years under observation, roughly `r sprintf("%.1f", med("Lev+5FU") - med("Obs"))`
+extra years. The curves diverge within the first year and stay apart, so the benefit appears early and lasts.
+Five-year survival was `r fmt_pct(s5("Lev+5FU"))` versus `r fmt_pct(s5("Obs"))`.
+
+**Adjusted hazard ratios.** At any time during follow-up, patients receiving the combination had about
+`r round(100 * (1 - est("rxLev+5FU")))`% lower risk of death than comparable patients under observation, independent
+of age, nodal status and tumour spread. Levamisole alone gave no benefit. Because treatment was randomised and the arms
+were balanced, adjustment barely changed the estimate, which supports a causal interpretation. Patients with more than
+four involved nodes had about twice the risk of death, and the treatment benefit was similar across subgroups.
+
+**Public health implications.** The findings support routine adjuvant fluoropyrimidine-based chemotherapy after
+resection of Stage III colon cancer and argue against levamisole alone. Because the relative benefit is similar
+across subgroups, high-risk patients, such as those with more than four involved nodes, gain most in absolute terms.
+A longer interval from surgery to registration was associated with higher mortality, supporting timely referral to
+oncology.
+
+**Limitations.** The data are synthetic, so results illustrate methods rather than guide practice; they did not
+reproduce the non-proportional hazards reported in the real data, so the pre-specified remedy added little and
+Model 1 was more parsimonious. Censoring was administrative and probably non-informative, but few patients were
+followed beyond 8 years. Randomisation protects the treatment comparison, but covariate associations may be
+confounded. Data quality issues include complete-case exclusion for missing differentiation, a dichotomised node count
+and an all-cause outcome that cannot separate cancer deaths from other deaths. Model performance was assessed in the
+fitting data and is therefore optimistic.
+
+# 5. Summary
+
+In this synthetic cohort of `r data_checks$n_raw` patients with resected Stage III colon cancer, adjuvant levamisole
+plus fluorouracil lowered the hazard of death by about `r round(100 * (1 - est("rxLev+5FU")))`% (aHR
+`r hr("rxLev+5FU")`) and extended median survival by about `r sprintf("%.1f", med("Lev+5FU") - med("Obs"))` years,
+whereas levamisole alone had no effect. The benefit was consistent across subgroups and robust to stratification,
+time-splitting and sensitivity analyses, supporting combination adjuvant chemotherapy and timely treatment of
+high-risk patients.
+
+<!-- wordcount:end -->
+
+```{r}
+#| label: word-count
+#| include: false
+wc <- count_main_words(here::here("reports", "part_a_assignment_analytic_report.qmd"), envir = environment())
+```
+
+*Main-text word count: **`r format(wc, big.mark = ",")` words** (limit 1,000). Computed automatically from the
+source; excludes section headers, tables, figures, captions, code and references.*

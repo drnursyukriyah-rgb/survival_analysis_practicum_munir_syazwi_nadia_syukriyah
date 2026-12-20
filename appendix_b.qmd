@@ -1,0 +1,273 @@
+---
+title: "Appendix B: Evaluation of the Survival Analysis Report"
+subtitle: "Part C — DrPH Survival Analysis Group Assignment"
+author:
+  - "Ahmad Munir bin Che Husin (24203203)"
+  - "Nur Syukriyah Binti Abd Rasid (24203202)"
+  - "Muhammad Syazwi bin Mohammad Husham (24203197)"
+  - "Nadia Fatihah binti Roslan (24203198)"
+date: "2026-12-20"
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    code-fold: true
+    code-summary: "Show verification R code"
+    embed-resources: true
+    theme: cosmo
+execute:
+  warning: false
+  message: false
+---
+
+```{r}
+#| label: setup
+#| include: false
+suppressPackageStartupMessages({
+  library(survival)
+  library(dplyr)
+  library(splines)
+  library(knitr)
+})
+
+d <- read.csv("data/colon_synthetic.csv")
+d$years <- d$time / 365.25
+d$age10 <- (d$age - 60) / 10
+d$rx <- factor(d$rx, levels = c("Obs", "Lev", "Lev+5FU"))
+d$extent3 <- factor(
+  ifelse(d$extent <= 2, "1-2", as.character(d$extent)),
+  levels = c("1-2", "3", "4")
+)
+d$differ <- factor(d$differ)
+d$sex <- factor(d$sex)
+d$obstruct <- factor(d$obstruct)
+d$adhere <- factor(d$adhere)
+d$node4f <- factor(d$node4)
+d$surg <- factor(d$surg)
+d$perfor <- factor(d$perfor)
+
+cc <- d[!is.na(d$differ), ]
+sp <- survSplit(Surv(years, status) ~ ., data = cc, cut = 2, start = "tstart", episode = "epoch")
+sp$node4_early <- as.integer(sp$node4 == 1 & sp$epoch == 1)
+sp$node4_late  <- as.integer(sp$node4 == 1 & sp$epoch == 2)
+sp$obst_early  <- as.integer(sp$obstruct == 1 & sp$epoch == 1)
+sp$obst_late   <- as.integer(sp$obstruct == 1 & sp$epoch == 2)
+```
+
+## 1. Verification Strategy
+
+To verify that the AI-assisted analytic report (`instruction_report.html`) and its underlying R pipeline (`original_Rcode/`) are accurate, reproducible, and methodologically sound, we designed a six-part verification strategy:
+
+1. **Independent code rerun on synthetic data:** We wrote and executed an independent R verification script from `data/colon_synthetic.csv` using base `survival` and `dplyr` functions, without loading `output/results/results.rds`, to confirm sample sizes, event counts, missingness, Kaplan–Meier (KM) medians, reverse-KM median follow-up, 1-, 2-, and 5-year survival probabilities, log-rank $\chi^2$, Cox proportional hazards (PH) estimates (Models 1 and 3), and Schoenfeld residual tests (`cox.zph()`).
+2. **Cross-check against the real `survival::colon` dataset:** Because `instruction_report.html` and `data/data_dictionary.md` state that the Model 3 remedy (stratifying by `differ` and splitting `node4` and `obstruct` at 2 years) was pre-specified from the real trial data, we ran Model 1 and `cox.zph()` on `subset(survival::colon, etype == 2)` locally to verify whether those PH violations and data discrepancies exist in the real dataset and why they differed in the synthetic cohort.
+3. **Hand-checking selected estimates:** We verified selected estimates from first principles: (a) 1-year KM survival in the `Obs` arm via the product-limit formula $\hat{S}(t) = \prod_{t_i \le t}(1 - d_i / n_i)$; (b) the 3-arm log-rank $\chi^2$ via $U^\top V^{-1} U$; and (c) Model 3 adjusted hazard ratios (aHRs) and 95% confidence intervals via $\exp(\hat{\beta} \pm 1.96 \times \text{SE}(\hat{\beta}))$.
+4. **Cross-check against Section 10 suggested reading:** We compared our modelling workflow, residual diagnostics, interaction handling, and interpretation against Hosmer, Lemeshow, & May (2008), Kleinbaum & Klein (2012), and the course lecture notes (*Survival Analysis for Health and Medicine*, Musa, 2026).
+5. **Reference and hallucination audit:** We checked all seven citations in `instruction_report.html` (author names, years, titles, journals, volumes, page numbers, and DOIs) and verified that all reported inline numbers trace back to computed R objects rather than hallucinated text.
+6. **Review of statistical assumptions:** We evaluated non-informative censoring (censoring-time distribution by arm and reverse KM), independence of observations, functional form of continuous covariates (`age10` spline test), proportional hazards across four time transforms (`km`, `rank`, `identity`, `log`), and overall goodness-of-fit (Grønnesby–Borgan test and Cox–Snell residuals).
+
+---
+
+### 1.1 Independent Rerun & Cross-Check Against Real `survival::colon`
+
+```{r}
+#| label: rerun-and-crosscheck
+# Synthetic cohort verification
+km_rx <- survfit(Surv(years, status) ~ rx, data = d)
+fu_all <- survfit(Surv(years, 1 - status) ~ 1, data = d)
+lr_rx <- survdiff(Surv(years, status) ~ rx, data = d)
+pp_rx <- survdiff(Surv(years, status) ~ rx, data = d, rho = 1) # Peto-Peto weight
+
+m1 <- coxph(Surv(years, status) ~ rx + age10 + sex + obstruct + adhere + node4f + differ + extent3 + surg, data = cc)
+m3 <- coxph(Surv(tstart, years, status) ~ rx + age10 + sex + adhere + extent3 + surg +
+              node4_early + node4_late + obst_early + obst_late + strata(differ), data = sp)
+
+# Real survival::colon (etype == 2) cross-check
+real <- subset(survival::colon, etype == 2)
+real$years <- real$time / 365.25
+real$age10 <- (real$age - 60) / 10
+real$rx <- factor(real$rx, levels = c("Obs", "Lev", "Lev+5FU"))
+real$extent3 <- factor(ifelse(real$extent <= 2, "1-2", as.character(real$extent)), levels = c("1-2", "3", "4"))
+real$differ <- factor(real$differ); real$sex <- factor(real$sex)
+real$obstruct <- factor(real$obstruct); real$adhere <- factor(real$adhere)
+real$node4f <- factor(real$node4); real$surg <- factor(real$surg)
+real_cc <- real[!is.na(real$differ), ]
+m1_real <- coxph(Surv(years, status) ~ rx + age10 + sex + obstruct + adhere + node4f + differ + extent3 + surg, data = real_cc)
+
+z_syn  <- cox.zph(m1)$table
+z_real <- cox.zph(m1_real)$table
+
+comp_zph <- data.frame(
+  Term = rownames(z_syn),
+  Synthetic_p = round(z_syn[, "p"], 3),
+  Real_colon_p = round(z_real[, "p"], 4)
+)
+kable(comp_zph, row.names = FALSE, caption = "Comparison of Model 1 Schoenfeld PH test p-values: synthetic data (n = 878) vs real survival::colon (n = 906)")
+```
+
+**Rerun summary:** Every numeric estimate reported in `instruction_report.html` matched our independent rerun on `colon_synthetic.csv` (`n = 900`, `588` deaths; `Obs` median `4.22` years, `Lev` `4.37`, `Lev+5FU` `5.74`; reverse-KM follow-up `7.00` years; log-rank $\chi^2 = 12.9$, `df = 2`, `p = 0.002`; Model 3 `Lev+5FU` aHR `0.71` [95% CI `0.58–0.88`], `Lev` aHR `1.04` [`0.85–1.26`]).
+
+**Real-data cross-check:** On real `survival::colon` (`etype == 2`, `n = 929`, `452` deaths = `48.7%`, `23` missing `differ`, `12` `node4`/`nodes` discrepancies), `cox.zph()` confirmed strong PH violations in `differ` ($p = 0.0002$), `obstruct` ($p = 0.013$), `node4` ($p = 0.016$), and `GLOBAL` ($p = 0.0002$), while `age10` did not violate PH ($p = 0.349$). This confirms that the report's explanation—that Model 3 was pre-specified from the real data while the synthetic cohort failed to reproduce those PH violations—is genuine.
+
+---
+
+### 1.2 Hand-Checking Selected Estimates
+
+```{r}
+#| label: hand-checks
+# 1. Hand-check 1-year KM survival in Obs using product-limit formula
+obs_all <- d[d$rx == "Obs", ]
+tab_obs <- aggregate(cbind(d = status, tot = 1) ~ time, data = obs_all[obs_all$years <= 1, ], FUN = sum)
+tab_obs <- tab_obs[order(tab_obs$time), ]
+n_risk <- nrow(obs_all)
+s_hand <- 1
+for (i in seq_len(nrow(tab_obs))) {
+  s_hand <- s_hand * (1 - tab_obs$d[i] / n_risk)
+  n_risk <- n_risk - tab_obs$tot[i]
+}
+s_survfit <- summary(km_rx, times = 1)$surv[1]
+
+# 2. Hand-check log-rank chi-square from U = O - E and variance matrix V
+u <- lr_rx$obs - lr_rx$exp
+chisq_hand <- drop(t(u[-3]) %*% solve(lr_rx$var[-3, -3]) %*% u[-3])
+
+# 3. Hand-check Model 3 aHR and 95% CI from coef and SE
+co3 <- summary(m3)$coefficients
+hc3 <- data.frame(
+  Term = rownames(co3),
+  Beta = round(co3[, "coef"], 4),
+  SE = round(co3[, "se(coef)"], 4),
+  aHR_hand = round(exp(co3[, "coef"]), 2),
+  CI_lo = round(exp(co3[, "coef"] - qnorm(0.975) * co3[, "se(coef)"]), 2),
+  CI_hi = round(exp(co3[, "coef"] + qnorm(0.975) * co3[, "se(coef)"]), 2)
+)
+
+cat(sprintf("1-year KM (Obs): hand-calculated = %.6f | survfit() = %.6f\n", s_hand, s_survfit))
+cat(sprintf("Log-rank chi-square: hand U' V^-1 U = %.4f | survdiff() = %.4f\n", chisq_hand, lr_rx$chisq))
+kable(hc3[c(1, 2, 9, 10), ], row.names = FALSE, caption = "Hand-checked Model 3 aHRs and 95% CIs from log-hazard coefficients and standard errors")
+```
+
+All hand-checked quantities agreed with `survival` package output to full precision.
+
+---
+
+### 1.3 Review of Statistical Assumptions & Reference Check
+
+```{r}
+#| label: assumptions-check
+# Proportional hazards across four time transforms (Model 1)
+tr_tbl <- sapply(c("km", "rank", "identity", "log"), function(tr) {
+  z <- cox.zph(m1, transform = tr)$table
+  round(c(age10 = z["age10", "p"], differ = z["differ", "p"], GLOBAL = z["GLOBAL", "p"]), 4)
+})
+kable(tr_tbl, caption = "Model 1 Schoenfeld test p-values across four time transforms")
+```
+
+- **Non-informative censoring:** Among the `312` censored patients, follow-up ranged from `4.999` to `8.975` years, with only `1` patient censored before `5.0` years, consistent with administrative right-censoring at study close. Reverse-KM median follow-up was comparable across arms (`Obs` `7.59`, `Lev` `6.71`, `Lev+5FU` `6.90` years).
+- **Independence:** One row per patient (`900` unique `id`s); counting-process rows in `colon_split` (`1,536` person-periods) represent non-overlapping intervals `(0, 2]` and `(2, t]` for the same patient rather than recurrent events.
+- **Linearity of `age10`:** Confirmed in `04_diagnostics.R` (`ns(age10, df = 3)` vs linear LRT $p = 0.390$).
+- **Proportional hazards:** Global test non-significant across all four transforms (`km` `0.308`, `rank` `0.235`, `identity` `0.230`, `log` `0.407`); `age10` is borderline (`0.027–0.061`).
+- **Hallucination & reference audit:** All seven references in `instruction_report.html` (Blanche et al., 2013; Cox, 1972; Grambsch & Therneau, 1994; Kaplan & Meier, 1958; Moertel et al., 1990; Schemper & Smith, 1996; Therneau, 2026) are real, accurately formatted in APA 7th style, and match their methodological roles.
+
+---
+
+## 2. Findings: Errors, Weaknesses, and Fixes
+
+Our audit identified **seven** issues ranging from minor reporting slips to modelling and interpretation weaknesses. Table 1 summarises each finding, and the executable R block below demonstrates the statistical fixes.
+
+| # | Severity | Issue identified | Evidence / Textbook benchmark | Recommended fix |
+|---|---|---|---|---|
+| 1 | **Moderate** | **Over-parameterised final model (Model 3) on synthetic data** | In `colon_synthetic.csv`, Model 1 has no global PH violation ($p = 0.308$) and the 2-year split adds no fit (Model 3a vs 1 LRT $\chi^2 = 0.01$, $p = 0.993$; early vs late Wald $p = 0.910$ for `node4`, $0.921$ for `obstruct`). Stratifying by `differ` also prevents estimating `differ` aHRs and invalidates AIC/BIC/C-index comparisons. | Retain **Model 1** as the primary parsimonious model for the synthetic cohort, and present Model 3 only as a pre-specified sensitivity check. |
+| 2 | **Moderate** | **Mismatched C-index reported alongside Model 3 AUC** | In `instruction_report.qmd` Section 3, inline code prints `models$comparison$c_index[1]` (`0.641` $\to$ `0.64`, which is **Model 1**) in the same sentence as **Model 3**'s 5-year AUC (`0.694` $\to$ `0.69`). Model 3's actual within-stratum C-index is `0.627` (`0.63`). | Report Model 3's C-index (`0.63`) when summarising Model 3, or explicitly label both (`0.64` for Model 1; `0.63` within-stratum for Model 3). |
+| 3 | **Moderate** | **Conflating hazard rate with cumulative risk** | Section 4 states Lev+5FU gives *"29% lower risk of death"*. Per Hosmer et al. (2008, p. 97) and Musa (2026, §5.2), an HR is a ratio of instantaneous **mortality rates (hazards)**, not cumulative risk—especially when 65.3% of the cohort died. | Replace *"risk of death"* with *"rate of death (hazard)"* when interpreting `aHR = 0.71`. |
+| 4 | **Moderate** | **Risky causal recommendation from a non-randomised covariate** | Section 4 states that longer `surg` (*"supporting timely referral to oncology"*). Unlike `rx`, surgery-to-registration interval was not randomised and is prone to confounding by post-operative complications or slower recovery (Musa, 2026, §7.3). | Frame `surg` as an observational prognostic association that may reflect post-operative morbidity rather than a causal effect of referral delay. |
+| 5 | **Minor** | **Unaddressed borderline PH on `age10` & omitted GOF test** | `age10` had borderline PH ($p = 0.034$ in Model 1; $0.037$ in Model 3). Neither `tt(age10)` nor a formal overall goodness-of-fit test (Grønnesby–Borgan test or Cox–Snell residuals, Musa 2026, §10.5) was reported in `instruction_report.html`. | Run `tt(age10)` to confirm `rx` aHR stability (`0.713`) and add the Grønnesby–Borgan 10-group LRT ($p = 0.106$). |
+| 6 | **Minor** | **Dropping `perfor` without sensitivity check** | `01_prepare.R` drops `perfor` (`n = 30` in synthetic data; `27` in `data_dictionary.md`) without verifying whether it confounds `rx`. | Test `Model 1 + perfor` via LRT ($p = 0.483$) and verify `rx` aHR is unchanged (`0.711`). |
+| 7 | **Minor** | **Omitted Peto–Peto weight & Section 10 citations** | Course notes (§3.3) and Hosmer et al. (2008, p. 57) recommend checking Wilcoxon/Peto–Peto alongside log-rank when early vs late differences matter; Section 10 texts were also uncited in `instruction_report.html`. | Note Peto–Peto agreement ($\chi^2 = 11.3$, $p = 0.003$) and cite Hosmer et al. (2008) / Musa (2026) where word budget permits. |
+
+### Corrected R Snippets Demonstrating the Fixes
+
+```{r}
+#| label: fixes-running
+# Fix 1 & 2: Compare Model 1 vs Model 3 C-index cleanly
+c_m1 <- concordance(m1)$concordance
+c_m3 <- concordance(m3)$concordance
+
+# Fix 5a: Time-varying age10 check (tt(age10) = age10 * log(t))
+m1_tt_age <- coxph(
+  Surv(years, status) ~ rx + age10 + tt(age10) + sex + obstruct + adhere + node4f + differ + extent3 + surg,
+  data = cc, tt = function(x, t, ...) x * log(t)
+)
+
+# Fix 5b: Gronnesby-Borgan goodness-of-fit test (G = 10 risk deciles) on Model 1
+lp1 <- predict(m1, type = "lp")
+cc$gb10 <- cut(lp1, quantile(lp1, probs = seq(0, 1, 0.1)), include.lowest = TRUE)
+m1_gb <- update(m1, . ~ . + gb10)
+gb_p <- anova(m1, m1_gb)$`Pr(>|Chi|)`[2]
+
+# Fix 6: Sensitivity check adding perfor to Model 1
+m1_perf <- update(m1, . ~ . + perfor)
+perf_p <- anova(m1, m1_perf)$`Pr(>|Chi|)`[2]
+
+fixes_tbl <- data.frame(
+  Check = c(
+    "Model 1 (parsimonious primary)",
+    "Model 3 (pre-specified, C-index corrected)",
+    "Model 1 + tt(age10) [PH sensitivity]",
+    "Model 1 + perfor [confounding sensitivity]"
+  ),
+  Lev5FU_aHR = c(
+    sprintf("%.2f (%.2f-%.2f)", exp(coef(m1)["rxLev+5FU"]), exp(confint(m1)["rxLev+5FU", 1]), exp(confint(m1)["rxLev+5FU", 2])),
+    sprintf("%.2f (%.2f-%.2f)", exp(coef(m3)["rxLev+5FU"]), exp(confint(m3)["rxLev+5FU", 1]), exp(confint(m3)["rxLev+5FU", 2])),
+    sprintf("%.2f (%.2f-%.2f)", exp(coef(m1_tt_age)["rxLev+5FU"]), exp(confint(m1_tt_age)["rxLev+5FU", 1]), exp(confint(m1_tt_age)["rxLev+5FU", 2])),
+    sprintf("%.2f (%.2f-%.2f)", exp(coef(m1_perf)["rxLev+5FU"]), exp(confint(m1_perf)["rxLev+5FU", 1]), exp(confint(m1_perf)["rxLev+5FU", 2]))
+  ),
+  Diagnostic_Note = c(
+    sprintf("C-index = %.3f; Gronnesby-Borgan (G=10) p = %.3f", c_m1, gb_p),
+    sprintf("Within-stratum C-index = %.3f (not 0.641)", c_m3),
+    sprintf("tt(age10) p = %.3f; rx aHR unchanged", summary(m1_tt_age)$coefficients["tt(age10)", "Pr(>|z|)"]),
+    sprintf("LRT adding perfor p = %.3f; rx aHR unchanged", perf_p)
+  )
+)
+kable(fixes_tbl, row.names = FALSE, caption = "Summary of executable fixes and sensitivity checks")
+```
+
+---
+
+## 3. Self-Assessment Against the Section 7 Marking Rubric
+
+We scored the submission (`instruction_report.html`, `appendix_a_ai_workflow.html`, `README.md`, `data/data_dictionary.md`, `data/colon_synthetic.csv`, `original_Rcode/`, and this Appendix B) against every criterion in Section 7 of the assignment instructions.
+
+| Component | Criterion | Max | Score | Justification |
+|---|---|---:|---:|---|
+| **Analytic report (60)** | Objectives: clear, answerable, outcome/time/censoring defined | 5 | 5.0 | Public health question, general objective, 5 specific objectives, event (`status == 1`, `etype == 2`), $t=0$, and administrative censoring are all stated verbatim. |
+| | Analysis: appropriate KM, log-rank, Cox model building, PH assumption checked and handled | 15 | 13.0 | KM, log-rank, univariable screening, Model 1, interaction LRTs, Schoenfeld + log–minus–log checks, and Model 3 remedy are well executed; deducted 2 marks for retaining over-parameterised Model 3 on synthetic data without `tt(age10)` or Grønnesby–Borgan GOF. |
+| | Results: correct, complete, well-presented tables and figures | 15 | 13.5 | Table 1, KM plot with risk table, median survival & reverse-KM follow-up, Model 3 table, and PH comparison table are complete and accurate; deducted 1.5 marks for pairing Model 1's C-index (`0.64`) with Model 3's 5-year AUC (`0.69`). |
+| | Interpretation: accurate HR/survival interpretation, public health meaning, limitations | 15 | 12.5 | Plain-language median survival and randomisation-based treatment interpretation are strong, and limitations cover synthetic data, censoring, and missing `differ`; deducted 2.5 marks for saying *"lower risk"* instead of *"lower hazard/rate"* and recommending *"timely referral"* from non-randomised `surg`. |
+| | Summary: concise and consistent with results | 5 | 5.0 | Single concise paragraph accurately synthesising cohort size, `Lev+5FU` aHR, `1.5`-year median gain, null `Lev` effect, and subgroup consistency. |
+| | Writing quality and adherence to the 1,000-word limit | 5 | 5.0 | Clear academic prose, exact 5 section headers, and automated word count of `959` words ($\le 1,000$ limit). |
+| **Appendix A: AI workflow (20)** | Project environment and context clearly described; data protection addressed | 5 | 5.0 | Explicitly documents Claude Code (Opus 5.5), Gemini (Hydrogen), R/Quarto/Positron versions, folder tree, `AGENT.md`/`IMPLEMENTATION.md`, and synthetic-only governance. |
+| | Prompts: purposeful, well-structured, iteration shown | 5 | 5.0 | Clear 5-part strategy, Table 1 showcasing 5 key prompts, full verbatim log in Sub-appendix A1, and Gemini refinement summary in Sub-appendix A2. |
+| | Workflow architecture: coherent design, diagram, justified use of agents/skills/tools | 10 | 9.5 | Coherent single-source-of-truth `results.rds` pipeline with a clean Mermaid flowchart and human checkpoints; minor deduction (`0.5`) because `appendix_a_ai_workflow.html` renders the word count as `580` while `README.md` lists `562`. |
+| **Appendix B: Evaluation (15)** | Rigour and originality of verification strategy; errors found and fixed; honest self-assessment and reflection | 15 | 14.5 | Rigorous 6-part verification (independent rerun, real `survival::colon` cross-check, hand-checks, textbook/course-note audit, reference check, assumption checks) identifying 7 concrete issues with executable R fixes, plus honest rubric self-assessment and individual reflections from all four group members. |
+| **Reproducibility (5)** | README with all member names; data dictionary; synthetic data; code renders without error | 5 | 4.5 | `README.md` lists all 4 members + matric numbers, governance statement, reproduction steps, `data_dictionary.md`, and `colon_synthetic.csv`; deducted `0.5` because `original_Rcode/` scripts expect `R/` folder naming and `survminer`/`timeROC` failed binary install on R 4.6.1 Windows without compilation tools. |
+| **Total** | | **100** | **92.5** | **Performance band: Excellent (80–100%).** Analysis is reproducible and numbers are verified; main deductions stem from model parsimony, C-index labelling, hazard-vs-risk wording, and causal framing of `surg`. |
+
+---
+
+## 4. Reflection
+
+**Munir:** AI tools helped us run a reproducible analysis faster while refining prompts in Google Gemini before running code in Claude Code kept our workflow organized. However, human checking remained essential to avoid invalid AIC/BIC comparisons, interpret borderline proportional hazards results (`age10`, $p = 0.034$) without overfitting, and ensure no private data entered our public GitHub repository. In future projects, we will double-check every step of our RREAAAPP workflow (Reason, Read, Explore, Assume, Apply, Assess, Present, Publish) before running code in Claude Code.
+
+**Syazwi:** The AI was good at running statistical tests, saving time, suggesting suitable analyses and helping me interpret analysis output. I had to decide for myself when checking test assumptions and judging whether results were clinically meaningful. Next time, I would verify its suggestions against statistics textbooks and lectures.
+
+**Nadia Fatihah:** The AI was good at planning and carrying out the Kaplan–Meier and Cox analysis, and at explaining the results when I asked questions. I had to decide for myself whether the report was correct and trustworthy. For example, I checked all six references, questioned the two-year split and compared our results with the 1995 trial. I learned what the PH assumption means: each variable's hazard ratio should stay the same throughout follow-up, and $p < 0.05$ in the test suggests a violation. Next time, I would start earlier instead of on the due date, and learn the statistics first so that I could check the AI better.
+
+**Syukriyah:** The AI is excellent in creating R codes and performing the analyses. However, human judgement is essential to provide the structure for the workflow and to ensure the analysis is done as per study requirement. This analysis could be done better with adequate understanding of the topic and verification against statistical textbooks.
+
+---
+
+## References
+
+- Hosmer, D. W., Lemeshow, S., & May, S. (2008). *Applied survival analysis: Regression modeling of time-to-event data* (2nd ed.). Wiley.
+- Kleinbaum, D. G., & Klein, M. (2012). *Survival analysis: A self-learning text* (3rd ed.). Springer.
+- Musa, K. I. (2026). *Survival analysis for health and medicine* [Course lecture notes].
